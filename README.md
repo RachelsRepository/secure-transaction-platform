@@ -1,5 +1,11 @@
 # Secure Transaction Integration Platform (STIP)
 
+This project was created to demonstrate how I approach the design of
+transaction-oriented backend systems rather than to recreate a commercial payment
+platform. It focuses on architectural boundaries, asynchronous workflows,
+transactional integrity, idempotent event processing, and production-style
+engineering practices through a fully independent implementation.
+
 Portfolio backend that models a **wallet ledger** and **simulated payment-provider
 integrations**, with a **transactional outbox** for reliable event publication.
 
