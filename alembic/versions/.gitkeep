@@ -1,5 +1,0 @@
-# Schema migrations managed by Alembic.
-# Generate a revision after adding ORM models:
-#   uv run alembic revision --autogenerate -m "describe change"
-# Apply:
-#   uv run alembic upgrade head

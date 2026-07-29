@@ -13,6 +13,16 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 from stip.infrastructure.config import get_settings
 from stip.infrastructure.database import Base
 
+# Ensure ORM models are registered on Base.metadata before migrations run.
+from stip.infrastructure.persistence.audit_model import AuditLogModel  # noqa: F401
+from stip.infrastructure.persistence.idempotency_model import IdempotencyKeyModel  # noqa: F401
+from stip.infrastructure.persistence.ledger_model import LedgerEntryModel  # noqa: F401
+from stip.infrastructure.persistence.outbox_model import OutboxMessageModel  # noqa: F401
+from stip.infrastructure.persistence.provider_callback_model import (  # noqa: F401
+    ProviderCallbackModel,
+)
+from stip.infrastructure.persistence.wallet_model import WalletModel  # noqa: F401
+
 config = context.config
 
 if config.config_file_name is not None:
