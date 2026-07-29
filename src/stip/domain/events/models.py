@@ -10,8 +10,9 @@ from uuid import UUID, uuid4
 
 from stip.domain.ledger.entry import EntryType, LedgerEntry
 
-TRANSACTIONS_TOPIC = "stip.transactions"
-TRANSACTIONS_DLQ_TOPIC = "stip.transactions.dlq"
+# Wire format version for outbox/Kafka JSON envelopes. Bump when payload contracts change.
+# Full compatibility matrix / dual-read is a future ADR (see docs/adr).
+EVENT_SCHEMA_VERSION = 1
 
 
 class DomainEventType(StrEnum):
@@ -22,7 +23,7 @@ class DomainEventType(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class DomainEvent:
-    """Canonical domain event written to the outbox and published to Kafka."""
+    """Business fact written to the transactional outbox (transport-agnostic)."""
 
     event_id: UUID
     event_type: DomainEventType
@@ -32,10 +33,12 @@ class DomainEvent:
     correlation_id: UUID
     causation_id: UUID | None
     payload: dict[str, Any]
-    topic: str = TRANSACTIONS_TOPIC
+    schema_version: int = EVENT_SCHEMA_VERSION
 
     def to_message(self) -> dict[str, Any]:
+        """JSON-serializable envelope (ISO timestamps, string UUIDs)."""
         return {
+            "schema_version": self.schema_version,
             "event_id": str(self.event_id),
             "event_type": self.event_type.value,
             "aggregate_type": self.aggregate_type,
@@ -49,6 +52,7 @@ class DomainEvent:
     @classmethod
     def from_message(cls, message: dict[str, Any]) -> DomainEvent:
         causation = message.get("causation_id")
+        version = int(message.get("schema_version") or EVENT_SCHEMA_VERSION)
         return cls(
             event_id=UUID(message["event_id"]),
             event_type=DomainEventType(message["event_type"]),
@@ -58,7 +62,7 @@ class DomainEvent:
             correlation_id=UUID(message["correlation_id"]),
             causation_id=UUID(causation) if causation else None,
             payload=dict(message.get("payload") or {}),
-            topic=TRANSACTIONS_TOPIC,
+            schema_version=version,
         )
 
 
@@ -96,7 +100,6 @@ def events_for_ledger_entry(entry: LedgerEntry) -> list[DomainEvent]:
                 correlation_id=entry.correlation_id,
                 causation_id=entry.related_entry_id,
                 payload=payload,
-                topic=TRANSACTIONS_TOPIC,
             )
         ]
 
@@ -109,7 +112,6 @@ def events_for_ledger_entry(entry: LedgerEntry) -> list[DomainEvent]:
         correlation_id=entry.correlation_id,
         causation_id=entry.related_entry_id,
         payload=payload,
-        topic=TRANSACTIONS_TOPIC,
     )
     completed = DomainEvent(
         event_id=uuid4(),
@@ -120,6 +122,5 @@ def events_for_ledger_entry(entry: LedgerEntry) -> list[DomainEvent]:
         correlation_id=entry.correlation_id,
         causation_id=created.event_id,
         payload=payload,
-        topic=TRANSACTIONS_TOPIC,
     )
     return [created, completed]

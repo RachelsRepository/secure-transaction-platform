@@ -36,6 +36,13 @@ and Kafka transactional outbox, plus an architecture polish pass.
 - Test doubles relocated from production messaging packages into `tests/fakes.py`
 - Production helper `build_callback_signature` removed from LedgerLink adapter
 
+### Changed (verification pass)
+
+- Kafka topic constants moved out of the domain into `application/messaging/constants.py`
+- Domain event envelopes include `schema_version` (ADR 0007)
+- README adds Engineering Decisions / Failure Scenarios and accurate readiness language
+- Added end-to-end walkthrough, diagram pack, security/ops inventory, and 0.2.0 review report
+
 ### Upgrade notes
 
 ```bash

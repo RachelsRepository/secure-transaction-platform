@@ -12,6 +12,7 @@ from stip.application.messaging.constants import (
     ANALYTICS_GROUP,
     NOTIFICATIONS_GROUP,
     RECONCILIATION_GROUP,
+    TRANSACTIONS_TOPIC,
 )
 from stip.application.messaging.dispatcher import ReliableEventDispatcher
 from stip.application.messaging.handlers import (
@@ -21,7 +22,6 @@ from stip.application.messaging.handlers import (
     ReconciliationServiceHandler,
 )
 from stip.application.messaging.ports import EventProjection
-from stip.domain.events.models import TRANSACTIONS_TOPIC
 from stip.infrastructure.config import Settings, get_settings
 from stip.infrastructure.logging import configure_logging
 from stip.infrastructure.messaging.kafka_consumer import KafkaEventConsumerWorker

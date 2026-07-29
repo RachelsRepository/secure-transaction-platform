@@ -10,6 +10,7 @@ from uuid import uuid4
 import pytest
 
 from stip.application.common.retry import RetryPolicy
+from stip.application.messaging.constants import TRANSACTIONS_DLQ_TOPIC, TRANSACTIONS_TOPIC
 from stip.application.messaging.dispatcher import ReliableEventDispatcher
 from stip.application.messaging.handlers import (
     AnalyticsServiceHandler,
@@ -18,7 +19,6 @@ from stip.application.messaging.handlers import (
 )
 from stip.application.messaging.outbox_publisher import PublishOutboxBatch
 from stip.domain.events.models import (
-    TRANSACTIONS_DLQ_TOPIC,
     DomainEvent,
     DomainEventType,
     events_for_ledger_entry,
@@ -64,6 +64,8 @@ def test_domain_event_round_trip() -> None:
     assert restored.aggregate_id == original.aggregate_id
     assert restored.payload == original.payload
     assert restored.causation_id == original.causation_id
+    assert restored.schema_version == 1
+    assert original.to_message()["schema_version"] == 1
 
 
 def test_domain_event_round_trip_without_causation() -> None:
@@ -223,7 +225,7 @@ async def test_kafka_publisher_sends_event_and_dlq() -> None:
 
     assert len(sent) == 2
     topic, body = sent[0][0][0], sent[0][0][1]
-    assert topic == event.topic
+    assert topic == TRANSACTIONS_TOPIC
     assert json.loads(body.decode("utf-8"))["event_id"] == str(event.event_id)  # type: ignore[union-attr]
 
     dlq_topic, dlq_body = sent[1][0][0], sent[1][0][1]

@@ -57,4 +57,6 @@ flowchart TB
 - Ledger posting: [`../sequences/transactions.md`](../sequences/transactions.md)
 - Outbox / Kafka: [`../sequences/outbox-kafka.md`](../sequences/outbox-kafka.md)
 - Provider EIP map: [`provider-integration.md`](provider-integration.md)
+- Diagrams: [`diagrams.md`](diagrams.md)
+- Walkthrough: [`end-to-end-walkthrough.md`](end-to-end-walkthrough.md)
 - Decisions: [`../adr/`](../adr/)

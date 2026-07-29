@@ -20,7 +20,7 @@ class TemporaryPublishError(TemporaryError):
 
 
 class PublishOutboxBatch:
-    """Relay unpublished outbox rows to Kafka (at-least-once)."""
+    """Relay unpublished outbox rows to the event broker (at-least-once)."""
 
     def __init__(
         self,

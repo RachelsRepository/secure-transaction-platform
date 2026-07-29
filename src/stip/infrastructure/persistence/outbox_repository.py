@@ -8,8 +8,9 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from stip.application.messaging.constants import TRANSACTIONS_TOPIC
 from stip.application.messaging.ports import OutboxMessage
-from stip.domain.events.models import DomainEvent, DomainEventType
+from stip.domain.events.models import EVENT_SCHEMA_VERSION, DomainEvent, DomainEventType
 from stip.infrastructure.persistence.outbox_model import OutboxMessageModel
 
 
@@ -23,12 +24,13 @@ class SqlAlchemyOutboxRepository:
             event_type=event.event_type.value,
             aggregate_type=event.aggregate_type,
             aggregate_id=event.aggregate_id,
-            topic=event.topic,
+            topic=TRANSACTIONS_TOPIC,
             payload=event.payload,
             headers={
                 "correlation_id": str(event.correlation_id),
                 "causation_id": str(event.causation_id) if event.causation_id else None,
                 "occurred_at": event.occurred_at.isoformat(),
+                "schema_version": event.schema_version,
             },
             publish_attempts=0,
         )
@@ -85,7 +87,7 @@ class SqlAlchemyOutboxRepository:
             correlation_id=UUID(str(headers["correlation_id"])),
             causation_id=UUID(str(causation)) if causation else None,
             payload=dict(model.payload),
-            topic=model.topic,
+            schema_version=int(headers.get("schema_version") or EVENT_SCHEMA_VERSION),
         )
         return OutboxMessage(
             id=model.id,
