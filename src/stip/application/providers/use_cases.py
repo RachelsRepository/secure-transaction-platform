@@ -34,7 +34,7 @@ class ProcessProviderCallbackCommand:
 
 
 class ProviderResolver:
-    """Resolves a PaymentProvider by name from a registry mapping."""
+    """Content-based router / catalog: resolve a ``PaymentProvider`` by ``ProviderName``."""
 
     def __init__(self, providers: Mapping[ProviderName, PaymentProvider]) -> None:
         self._providers = dict(providers)

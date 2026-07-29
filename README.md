@@ -1,19 +1,29 @@
 # Secure Transaction Integration Platform (STIP)
 
-Production-style backend portfolio project demonstrating secure APIs, wallet ledger
-processing, fictional provider integrations, transactional outbox messaging,
-observability foundations, and cloud-native packaging.
+Portfolio backend that models a **wallet ledger** and **simulated payment-provider
+integrations**, with a **transactional outbox** for reliable event publication.
 
 Built with **Python 3.13**, **FastAPI**, **SQLAlchemy**, **PostgreSQL**, **Redis**
-(provisioned; usage planned), **Kafka/Redpanda**, **Docker Compose**, and
-**GitHub Actions**. Terraform/Kubernetes packaging is on the roadmap.
+(Compose-provisioned; app usage planned), **Kafka/Redpanda**, **Docker Compose**,
+and **GitHub Actions**. Terraform/Kubernetes packaging is planned, not shipped.
 
 > Entirely original. Fictional providers and synthetic domain models only.
 > No proprietary code, APIs, schemas, or business logic from any employer.
 
-## Architecture
+## What problem does this solve?
 
-Clean Architecture with dependency inversion (see [ADR 0001](docs/adr/0001-clean-architecture.md)):
+Demonstrate how a payments-adjacent service can:
+
+- Mutate balances safely (locks, idempotency, audit)
+- Integrate heterogeneous provider HTTP APIs behind one port
+- Publish domain events without dual-write loss (outbox)
+- Process events at-least-once with retries and a dead-letter topic
+
+It is **production-style** learning software — not a claim of production certification.
+
+## Architectural principles
+
+Clean Architecture with dependency inversion ([ADR 0001](docs/adr/0001-clean-architecture.md)):
 
 ```text
 Presentation (FastAPI)
@@ -25,11 +35,50 @@ Application (use cases + ports)
 Infrastructure (Postgres, Kafka, provider HTTP, config)
 ```
 
-Domain and application stay free of framework imports. Composition lives in
-`src/stip/infrastructure/dependencies.py`, `src/stip/main.py`, and workers.
+Diagrams: [`docs/architecture/diagrams.md`](docs/architecture/diagrams.md) ·
+Overview: [`docs/architecture/overview.md`](docs/architecture/overview.md) ·
+ADRs: [`docs/adr/`](docs/adr/) ·
+Walkthrough: [`docs/architecture/end-to-end-walkthrough.md`](docs/architecture/end-to-end-walkthrough.md)
 
-Overview diagram: [`docs/architecture/overview.md`](docs/architecture/overview.md) ·
-ADRs: [`docs/adr/`](docs/adr/)
+## Engineering decisions demonstrated
+
+- **Provider adapter boundary** — `PaymentProvider` port; NexusPay / OrbitClear / LedgerLink adapters
+- **Canonical payment model** — `ProviderPaymentRequest` / `ProviderPaymentResult` / `ProviderCallbackEvent`
+- **Timeout and retry classification** — temporary vs permanent errors; capped exponential backoff + jitter
+- **Idempotent callbacks** — application check + DB unique `(provider, event_id)`
+- **Transactional outbox** — ledger + `outbox_messages` in one PostgreSQL transaction
+- **At-least-once event delivery** — worker publish after commit; consumer retries
+- **Dead-letter handling** — `stip.transactions.dlq` for exhausted publish/handler failures
+- **Independent event handlers** — notification / analytics / reconciliation via separate consumer groups
+- **Reconciliation-oriented design** — dedicated handler channel for completed/refunded facts
+- **Explicit ADRs** — layering, outbox, providers, money, retry, UoW, schema version
+
+## Failure scenarios demonstrated
+
+| Scenario | How it is shown |
+|----------|-----------------|
+| Provider timeout | `TemporaryProviderError` from `httpx` timeout; retried |
+| Temporary provider failure | HTTP 429/5xx → retry (`test_provider_retry`, adapters) |
+| Permanent provider failure | HTTP 4xx → **no** retry |
+| Duplicate callback | Second POST returns `duplicate=true`; one DB row |
+| Exhausted provider retries | Request fails after max attempts (API 503 for temporary) |
+| Outbox publish failure | Row attempts increment; DLQ after max publish attempts |
+| Consumer failure | Handler retries then DLQ envelope |
+| DLQ routing | `EventPublisher.publish_dlq` → `stip.transactions.dlq` |
+| Restart with pending outbox | Unpublished rows (`published_at` null) remain for relay |
+
+## Intentionally simplified
+
+- Provider callbacks **do not** settle wallet balances yet (store-only)
+- Consumer “services” log / in-memory projections (not full products)
+- No JWT auth, rate limits, tracing, metrics, or DLQ replay CLI yet
+- Redis is available in Compose but unused by application code
+- Delivery is **at-least-once**, not exactly-once
+
+## What should be built next?
+
+See roadmap below and [`docs/architecture/future-abstractions.md`](docs/architecture/future-abstractions.md).
+Verification notes: [`docs/architecture/release-0.2.0-review.md`](docs/architecture/release-0.2.0-review.md).
 
 ## Repository layout
 
@@ -52,7 +101,7 @@ RELEASE_NOTES.md
 - [uv](https://docs.astral.sh/uv/) 0.12+
 - Docker and Docker Compose
 
-## Quick start
+## How to run locally
 
 ```bash
 cp .env.example .env
@@ -66,17 +115,45 @@ uv run uvicorn stip.main:app --reload --host 0.0.0.0 --port 8000
 - Liveness: http://localhost:8000/health
 - Readiness: http://localhost:8000/ready
 
-### Messaging workers
+### Enable Kafka / Redpanda
+
+Compose service `redpanda` advertises `localhost:19092` externally.
+Set `STIP_KAFKA_BOOTSTRAP_SERVERS=localhost:19092` (see `.env.example`).
 
 ```bash
 uv run python -m stip.workers.outbox_publisher
 uv run python -m stip.workers.event_consumers
+# or: docker compose up --build
 ```
 
-### Full stack
+### How provider simulations work
+
+Adapters under `infrastructure/providers/` translate canonical models to fictional
+HTTP shapes. Point base URLs at mock servers or use unit tests with
+`httpx.MockTransport`. Callbacks require the provider’s HMAC header scheme.
+
+### Duplicate callbacks
+
+`ProcessProviderCallback` looks up `(provider, event_id)`. Duplicates return
+`duplicate=true` without inserting again. PostgreSQL enforces
+`uq_provider_callbacks_provider_event`.
+
+### Transactional outbox
+
+Ledger use cases write `outbox_messages` in the **same** DB transaction as the
+ledger entry. After commit, `PublishOutboxBatch` publishes to `stip.transactions`.
+Details: [`docs/sequences/outbox-kafka.md`](docs/sequences/outbox-kafka.md),
+[ADR 0002](docs/adr/0002-transactional-outbox.md).
+
+## How to run tests
 
 ```bash
-docker compose up --build
+uv run ruff check src tests && uv run ruff format --check src tests
+uv run mypy
+uv run pytest tests/unit -q --cov=stip --cov-fail-under=80
+
+docker compose up -d postgres
+uv run pytest tests/integration -q -m integration
 ```
 
 ## Implemented APIs
@@ -107,12 +184,9 @@ ledger + idempotency + audit + outbox atomically ([ADR 0006](docs/adr/0006-flush
 | `GET` | `/v1/transactions/{id}` | Get entry |
 | `GET` | `/v1/wallets/{id}/transactions` | List history |
 
-Diagrams: [`docs/sequences/transactions.md`](docs/sequences/transactions.md) ·
-ER: [`docs/database/ledger.md`](docs/database/ledger.md)
-
 ### Providers (`/v1/providers`)
 
-Fictional: **NexusPay**, **OrbitClear**, **LedgerLink**
+Simulated: **NexusPay**, **OrbitClear**, **LedgerLink**
 ([ADR 0003](docs/adr/0003-provider-ports-adapters.md)).
 
 | Method | Path | Description |
@@ -122,36 +196,23 @@ Fictional: **NexusPay**, **OrbitClear**, **LedgerLink**
 | `GET` | `/v1/providers/{name}/payments/{id}` | Fetch |
 | `POST` | `/v1/providers/{name}/callbacks` | Idempotent webhook receiver |
 
-Callbacks are stored idempotently today; wallet credit bridging is planned.
-
-### Events (outbox → Kafka)
+### Events
 
 | Event | Topic |
 |-------|-------|
 | `transaction.created` / `transaction.completed` / `refund.completed` | `stip.transactions` |
 | Exhausted publish/handler failures | `stip.transactions.dlq` |
 
-Details: [`docs/sequences/outbox-kafka.md`](docs/sequences/outbox-kafka.md) ·
-[ADR 0002](docs/adr/0002-transactional-outbox.md)
-
-## Tooling
-
-| Tool | Command |
-|------|---------|
-| Ruff | `uv run ruff check src tests` / `uv run ruff format src tests` |
-| MyPy (strict) | `uv run mypy` |
-| Unit tests + coverage | `uv run pytest tests/unit -q --cov=stip --cov-fail-under=80` |
-| Integration | `docker compose up -d postgres && uv run pytest tests/integration -q -m integration` |
-| Alembic | `uv run alembic upgrade head` |
+Envelopes include `schema_version` ([ADR 0007](docs/adr/0007-event-schema-versioning.md)).
 
 ## Configuration
 
-Environment variables use the `STIP_` prefix. See `.env.example`.
+`STIP_`-prefixed settings — see `.env.example` (safe sample values only).
 
 | Variable | Default |
 |----------|---------|
 | `STIP_DATABASE_URL` | `postgresql+asyncpg://stip:stip@localhost:5432/stip` |
-| `STIP_REDIS_URL` | `redis://localhost:6379/0` (Compose provisioned; app usage planned) |
+| `STIP_REDIS_URL` | `redis://localhost:6379/0` (provisioned; unused by app) |
 | `STIP_KAFKA_BOOTSTRAP_SERVERS` | `localhost:19092` |
 | `STIP_ENVIRONMENT` | `local` |
 | `STIP_API_PREFIX` | `/v1` |
@@ -162,14 +223,17 @@ GitHub Actions on `main`: Ruff, MyPy, unit coverage gate, integration against Po
 
 ## Roadmap
 
-1. ~~Repository foundation~~
-2. Authentication (JWT, refresh, RBAC, rate limiting)
-3. ~~Wallets~~ · ~~Transactions~~ · ~~Providers~~ · ~~Kafka outbox~~
-4. Webhooks (durable outbound delivery) + callback → ledger bridge
-5. Reconciliation jobs beyond consumer stubs
-6. Redis-backed rate limiting / sessions
-7. Terraform / Kubernetes hardening
-8. Threat model and deploy runbooks
+1. ~~Repository foundation~~ · ~~Wallets~~ · ~~Transactions~~ · ~~Providers~~ · ~~Kafka outbox~~
+2. Callback → ledger settlement bridge
+3. Authentication (JWT, refresh, RBAC) + rate limiting
+4. Durable consumer sinks + reconciliation reports
+5. Webhooks (outbound delivery) + DLQ replay tooling
+6. Terraform / Kubernetes packaging
+7. Threat model and deploy runbooks
+
+## Security & operability
+
+[`docs/architecture/security-and-operability.md`](docs/architecture/security-and-operability.md)
 
 ## License
 

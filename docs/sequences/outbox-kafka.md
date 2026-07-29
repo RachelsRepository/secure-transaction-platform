@@ -40,6 +40,9 @@ sequenceDiagram
 | `transaction.completed` | Same post reaches terminal success (sync completion) |
 | `refund.completed` | Refund posted |
 
+Wire envelopes include `schema_version` (see ADR 0007). Transport topics live in
+`application/messaging/constants.py`, not in the domain model.
+
 ## Consumers
 
 | Service | Group id | Handles |

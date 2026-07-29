@@ -9,7 +9,8 @@ from typing import Any
 
 from aiokafka import AIOKafkaProducer
 
-from stip.domain.events.models import TRANSACTIONS_DLQ_TOPIC, DomainEvent
+from stip.application.messaging.constants import TRANSACTIONS_DLQ_TOPIC, TRANSACTIONS_TOPIC
+from stip.domain.events.models import DomainEvent
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +30,7 @@ class KafkaEventPublisher:
     async def publish(self, event: DomainEvent) -> None:
         body = json.dumps(event.to_message()).encode("utf-8")
         await self._producer.send_and_wait(
-            event.topic,
+            TRANSACTIONS_TOPIC,
             body,
             key=str(event.aggregate_id).encode("utf-8"),
             headers=[
@@ -40,7 +41,7 @@ class KafkaEventPublisher:
         )
         logger.info(
             "kafka_event_published topic=%s event_type=%s event_id=%s",
-            event.topic,
+            TRANSACTIONS_TOPIC,
             event.event_type.value,
             event.event_id,
         )
