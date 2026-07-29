@@ -1,0 +1,72 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: stip-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: stip
+      POSTGRES_PASSWORD: stip
+      POSTGRES_DB: stip
+    ports:
+      - "5432:5432"
+    volumes:
+      - stip_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U stip -d stip"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  redis:
+    image: redis:7-alpine
+    container_name: stip-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - stip_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: deploy/docker/Dockerfile
+    container_name: stip-api
+    restart: unless-stopped
+    env_file:
+      - .env.example
+    environment:
+      STIP_ENVIRONMENT: local
+      STIP_DEBUG: "true"
+      STIP_DATABASE_URL: postgresql+asyncpg://stip:stip@postgres:5432/stip
+      STIP_REDIS_URL: redis://redis:6379/0
+      STIP_HOST: 0.0.0.0
+      STIP_PORT: 8000
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+volumes:
+  stip_postgres_data:
+  stip_redis_data:
