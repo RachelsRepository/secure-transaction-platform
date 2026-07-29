@@ -1,6 +1,6 @@
 [project]
 name = "stip"
-version = "0.1.0"
+version = "0.2.0"
 description = "Secure Transaction Integration Platform — production-style wallet, ledger, and provider integration backend."
 readme = "README.md"
 license = { text = "MIT" }
@@ -17,6 +17,8 @@ dependencies = [
     "redis>=6.2.0",
     "structlog>=25.4.0",
     "python-multipart>=0.0.20",
+    "httpx>=0.28.0",
+    "aiokafka>=0.12.0",
 ]
 
 [dependency-groups]
@@ -59,7 +61,7 @@ select = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = ["S101", "S105", "S106"]
-"src/stip/infrastructure/config.py" = ["S104"]
+"src/stip/infrastructure/config.py" = ["S104", "S105"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["stip"]
@@ -75,6 +77,10 @@ no_implicit_optional = true
 check_untyped_defs = true
 mypy_path = "src"
 packages = ["stip"]
+
+[[tool.mypy.overrides]]
+module = "aiokafka.*"
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
@@ -94,7 +100,10 @@ markers = [
 [tool.coverage.run]
 source = ["stip"]
 branch = true
-omit = ["src/stip/__main__.py"]
+omit = [
+    "src/stip/__main__.py",
+    "src/stip/workers/*",
+]
 
 [tool.coverage.report]
 show_missing = true

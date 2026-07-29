@@ -1,11 +1,20 @@
-# Architecture decision records, diagrams, threat model, and deployment guides.
-# Detailed documents are added in the documentation milestone; structure is reserved now.
+# Documentation
 
-## Contents (planned)
+## Architecture & decisions
 
-- `architecture/` — clean architecture overview and context maps
-- `sequences/` — auth, ledger, webhook, and reconciliation sequence diagrams
-- `database/` — ER diagrams and migration notes
+- [`adr/`](adr/) — Architecture Decision Records
+- [`architecture/overview.md`](architecture/overview.md) — system diagram and contexts
+- [`architecture/provider-integration.md`](architecture/provider-integration.md) — EIP patterns
+- [`architecture/future-abstractions.md`](architecture/future-abstractions.md) — planned refinements
+
+## Sequences & data
+
+- [`sequences/transactions.md`](sequences/transactions.md) — credit/debit/refund/reversal
+- [`sequences/outbox-kafka.md`](sequences/outbox-kafka.md) — outbox, consumers, DLQ
+- [`database/ledger.md`](database/ledger.md) — ER notes for ledger posting
+
+## Planned
+
 - `threat-model/` — STRIDE-oriented threat model
-- `deployment/` — Docker, Kubernetes, and Terraform runbooks
-- `development.md` — local developer setup (see also root README)
+- `deployment/` — Docker, Kubernetes, Terraform runbooks
+- `development.md` — expanded local developer guide (root README covers the basics)

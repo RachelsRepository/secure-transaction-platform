@@ -37,6 +37,36 @@ class Settings(BaseSettings):
 
     redis_url: str = Field(default="redis://localhost:6379/0")
 
+    # Provider HTTP client / retry policy
+    provider_timeout_seconds: float = Field(default=5.0, gt=0, le=120)
+    provider_max_attempts: int = Field(default=3, ge=1, le=10)
+    provider_backoff_base_seconds: float = Field(default=0.05, ge=0)
+    provider_backoff_max_seconds: float = Field(default=2.0, ge=0)
+
+    # Fictional provider credentials / endpoints (local defaults)
+    nexuspay_base_url: str = "https://api.nexuspay.test"
+    nexuspay_api_key: str = "nexuspay-test-key"
+    nexuspay_webhook_secret: str = "nexuspay-webhook-secret"
+
+    orbitclear_base_url: str = "https://api.orbitclear.test"
+    orbitclear_client_id: str = "orbit-client"
+    orbitclear_client_secret: str = "orbit-secret"
+    orbitclear_webhook_secret: str = "orbit-webhook-secret"
+
+    ledgerlink_base_url: str = "https://api.ledgerlink.test"
+    ledgerlink_account_code: str = "LL-ACCOUNT"
+    ledgerlink_api_token: str = "ledgerlink-token"
+    ledgerlink_webhook_secret: str = "ledgerlink-webhook-secret"
+
+    # Kafka / outbox
+    kafka_bootstrap_servers: str = "localhost:9092"
+    outbox_poll_interval_seconds: float = Field(default=1.0, gt=0)
+    outbox_batch_size: int = Field(default=100, ge=1, le=1000)
+    outbox_max_publish_attempts: int = Field(default=10, ge=1, le=100)
+    consumer_max_attempts: int = Field(default=3, ge=1, le=20)
+    consumer_backoff_base_seconds: float = Field(default=0.05, ge=0)
+    consumer_backoff_max_seconds: float = Field(default=1.0, ge=0)
+
     @field_validator("api_prefix")
     @classmethod
     def api_prefix_must_start_with_slash(cls, value: str) -> str:

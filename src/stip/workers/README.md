@@ -1,9 +1,11 @@
 # Workers
 
-Long-running processes distinct from the API:
+Background processes with their own composition roots:
 
-- Transactional outbox publisher
-- Webhook processor and retry/DLQ handling
-- Reconciliation jobs
+| Module | Role |
+|--------|------|
+| `outbox_publisher` | Poll `outbox_messages` → publish `stip.transactions` |
+| `event_consumers` | Fan-out consumer groups: notifications, analytics, reconciliation |
 
-Workers share domain and application code; they wire a different composition root.
+See [`docs/sequences/outbox-kafka.md`](../../../docs/sequences/outbox-kafka.md) and
+[ADR 0002](../../../docs/adr/0002-transactional-outbox.md).
