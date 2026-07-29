@@ -1,0 +1,2 @@
+# End-to-end tests against a fully running Compose stack.
+# Added as features land (auth, wallets, transactions).
