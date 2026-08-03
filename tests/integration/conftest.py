@@ -15,7 +15,7 @@ from stip.infrastructure.database import Base, check_database_connection, create
 def postgres_url() -> Iterator[str]:
     """Prefer testcontainers; fall back to localhost for CI service containers."""
     try:
-        from testcontainers.postgres import PostgresContainer
+        from testcontainers.community.postgres import PostgresContainer
 
         with PostgresContainer("postgres:16-alpine") as postgres:
             sync_url = postgres.get_connection_url()

@@ -45,6 +45,18 @@ def _auth(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def test_e2e_readiness_postgres_redis_kafka_up(client: httpx.Client) -> None:
+    """Live dependency readiness requires Compose (API + Postgres + Redis + Kafka)."""
+    live = client.get("/health/live")
+    assert live.status_code == 200
+    ready = client.get("/health/ready")
+    body = ready.json()
+    assert ready.status_code == 200, body
+    assert body["status"] == "ok"
+    for name in ("database", "redis", "kafka"):
+        assert body["checks"][name]["status"] == "up", body
+
+
 def test_e2e_money_lifecycle(client: httpx.Client) -> None:
     issued = _token(client)
     token = issued["access_token"]
