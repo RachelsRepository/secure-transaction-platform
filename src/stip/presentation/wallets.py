@@ -21,30 +21,38 @@ from stip.infrastructure.dependencies import (
     get_session,
     get_update_wallet,
 )
+from stip.presentation.auth import AuthPrincipal, Scope, require_scopes
+from stip.presentation.tenancy import require_wallet_owned
 
 router = APIRouter(prefix="/wallets", tags=["Wallets"])
 
 
 class CreateWalletRequest(BaseModel):
-    """Create a wallet for an owner in a given currency."""
+    """Create a wallet for the authenticated tenant in a given currency.
+
+    ``owner_id`` in the body is ignored when present; ownership is always the
+    JWT ``tenant_id``.
+    """
 
     model_config = ConfigDict(
         json_schema_extra={
             "examples": [
                 {
-                    "owner_id": "11111111-1111-1111-1111-111111111111",
                     "currency": "USD",
                 }
             ]
         }
     )
 
-    owner_id: UUID = Field(description="Owning user identifier (UUID).")
     currency: str = Field(
         min_length=3,
         max_length=3,
         description="ISO 4217 alphabetic currency code.",
         examples=["USD", "EUR", "GBP"],
+    )
+    owner_id: UUID | None = Field(
+        default=None,
+        description="Deprecated/ignored. Ownership is taken from JWT tenant_id.",
     )
 
     @field_validator("currency")
@@ -90,7 +98,7 @@ class WalletResponse(BaseModel):
 
 
 class WalletListResponse(BaseModel):
-    """Collection of wallets for an owner."""
+    """Collection of wallets for the authenticated tenant."""
 
     items: list[WalletResponse]
     count: int
@@ -118,18 +126,24 @@ SessionDep = Annotated[AsyncSession, Depends(get_session)]
     status_code=status.HTTP_201_CREATED,
     summary="Create wallet",
     description=(
-        "Create an active wallet with zero available and pending balances for the given owner. "
-        "Users may own multiple wallets (including multiple currencies)."
+        "Create an active wallet with zero balances for the authenticated tenant. "
+        "Owner is always the JWT tenant_id (body owner_id is ignored)."
     ),
 )
 async def create_wallet(
     body: CreateWalletRequest,
     session: SessionDep,
+    principal: Annotated[AuthPrincipal, Depends(require_scopes(Scope.WALLET_WRITE))],
 ) -> WalletResponse:
+    owner_id = (
+        principal.tenant_id
+        if principal.tenant_isolation_enabled
+        else (body.owner_id or principal.tenant_id)
+    )
     use_case = get_create_wallet(session)
     try:
         result = await use_case.execute(
-            CreateWalletCommand(owner_id=body.owner_id, currency=body.currency),
+            CreateWalletCommand(owner_id=owner_id, currency=body.currency),
         )
     except DomainError as exc:
         raise _map_domain_error(exc) from exc
@@ -139,15 +153,31 @@ async def create_wallet(
 @router.get(
     "",
     response_model=WalletListResponse,
-    summary="List wallets by owner",
-    description="Return all wallets for ``owner_id``, newest first.",
+    summary="List wallets for tenant",
+    description=(
+        "Return wallets for the authenticated tenant. "
+        "Optional ``owner_id`` query must match the JWT tenant when isolation is on."
+    ),
 )
 async def list_wallets(
     session: SessionDep,
-    owner_id: Annotated[UUID, Query(description="Owning user identifier.")],
+    principal: Annotated[AuthPrincipal, Depends(require_scopes(Scope.WALLET_READ))],
+    owner_id: Annotated[
+        UUID | None,
+        Query(description="Must match JWT tenant_id when provided."),
+    ] = None,
 ) -> WalletListResponse:
+    if principal.tenant_isolation_enabled:
+        if owner_id is not None and owner_id != principal.tenant_id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="wallet not found",
+            )
+        resolved_owner = principal.tenant_id
+    else:
+        resolved_owner = owner_id or principal.tenant_id
     use_case = get_list_wallets(session)
-    results = await use_case.execute(owner_id)
+    results = await use_case.execute(resolved_owner)
     items = [WalletResponse.from_result(item) for item in results]
     return WalletListResponse(items=items, count=len(items))
 
@@ -156,13 +186,15 @@ async def list_wallets(
     "/{wallet_id}",
     response_model=WalletResponse,
     summary="Get wallet",
-    description="Fetch a single wallet by id.",
+    description="Fetch a single wallet by id (tenant-owned only).",
     responses={404: {"description": "Wallet not found."}},
 )
 async def get_wallet(
     wallet_id: UUID,
     session: SessionDep,
+    principal: Annotated[AuthPrincipal, Depends(require_scopes(Scope.WALLET_READ))],
 ) -> WalletResponse:
+    await require_wallet_owned(session, principal, wallet_id)
     use_case = get_get_wallet(session)
     try:
         result = await use_case.execute(wallet_id)
@@ -189,7 +221,9 @@ async def update_wallet(
     wallet_id: UUID,
     body: UpdateWalletRequest,
     session: SessionDep,
+    principal: Annotated[AuthPrincipal, Depends(require_scopes(Scope.WALLET_WRITE))],
 ) -> WalletResponse:
+    await require_wallet_owned(session, principal, wallet_id)
     use_case = get_update_wallet(session)
     try:
         result = await use_case.execute(
@@ -216,7 +250,9 @@ async def update_wallet(
 async def delete_wallet(
     wallet_id: UUID,
     session: SessionDep,
+    principal: Annotated[AuthPrincipal, Depends(require_scopes(Scope.WALLET_WRITE))],
 ) -> None:
+    await require_wallet_owned(session, principal, wallet_id)
     use_case = get_delete_wallet(session)
     try:
         await use_case.execute(wallet_id)

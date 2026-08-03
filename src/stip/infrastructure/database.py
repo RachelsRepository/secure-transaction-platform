@@ -36,17 +36,26 @@ def create_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSessi
     )
 
 
-async def check_database_connection(engine: AsyncEngine) -> dict[str, Any]:
+async def check_database_connection(
+    engine: AsyncEngine,
+    *,
+    timeout_seconds: float = 2.0,
+) -> dict[str, Any]:
     """Verify the database accepts connections.
 
     Returns:
         A status dict suitable for readiness probes.
     """
+    import asyncio
+
     from sqlalchemy import text
 
-    try:
+    async def _probe() -> None:
         async with engine.connect() as connection:
             await connection.execute(text("SELECT 1"))
+
+    try:
+        await asyncio.wait_for(_probe(), timeout=timeout_seconds)
         return {"status": "up"}
     except Exception as exc:
         return {"status": "down", "error": type(exc).__name__}

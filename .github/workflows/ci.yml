@@ -45,9 +45,9 @@ jobs:
         run: uv run pytest tests/unit -q --cov=stip --cov-report=term-missing --cov-fail-under=80
 
   integration:
-    name: Integration tests (PostgreSQL)
+    name: Integration tests (PostgreSQL + Redis)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     needs: quality
 
     services:
@@ -63,6 +63,15 @@ jobs:
           --health-cmd "pg_isready -U stip -d stip"
           --health-interval 5s
           --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
           --health-retries 10
 
     steps:
@@ -87,3 +96,164 @@ jobs:
           STIP_DATABASE_URL: postgresql+asyncpg://stip:stip@localhost:5432/stip
           STIP_REDIS_URL: redis://localhost:6379/0
         run: uv run pytest tests/integration -q -m integration
+
+  runtime:
+    name: Compose runtime (e2e + chaos)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    needs: quality
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.12.0"
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.13
+
+      - name: Install dependencies
+        run: uv sync --frozen --all-groups
+
+      - name: Start Compose stack
+        run: |
+          cp -n .env.example .env || true
+          docker compose down -v --remove-orphans || true
+          docker compose up -d --build
+
+      - name: Wait for healthy services
+        run: |
+          set -e
+          for i in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:8000/health/live >/dev/null \
+              && curl -sf http://127.0.0.1:8000/health/ready >/dev/null \
+              && curl -sf http://127.0.0.1:8090/health/live >/dev/null; then
+              echo "stack ready"
+              docker compose ps
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "stack failed to become ready"
+          docker compose ps
+          docker compose logs --no-color | tail -n 400
+          exit 1
+
+      - name: Readiness and metrics smoke
+        run: |
+          curl -sf http://127.0.0.1:8000/health/live | tee /tmp/live.json
+          curl -sf http://127.0.0.1:8000/health/ready | tee /tmp/ready.json
+          curl -sf http://127.0.0.1:8000/metrics | head -n 20
+          python - <<'PY'
+          import json
+          ready = json.load(open("/tmp/ready.json"))
+          assert ready["status"] == "ok"
+          for name in ("database", "redis", "kafka"):
+              assert ready["checks"][name]["status"] == "up", name
+          print("readiness checks ok")
+          PY
+
+      - name: Financial invariant SQL check
+        run: |
+          docker compose exec -T postgres psql -U stip -d stip -v ON_ERROR_STOP=1 -c "
+            SELECT journal_id,
+                   SUM(CASE WHEN direction='debit' THEN amount_minor ELSE -amount_minor END) AS imbalance
+            FROM journal_postings
+            GROUP BY journal_id
+            HAVING SUM(CASE WHEN direction='debit' THEN amount_minor ELSE -amount_minor END) <> 0;
+          " | tee /tmp/journal_balance.txt
+          if grep -Eq '[0-9a-f-]{36}' /tmp/journal_balance.txt; then
+            echo "unbalanced journals detected"
+            exit 1
+          fi
+
+      - name: Pytest integration against Compose Postgres/Redis
+        env:
+          STIP_ENVIRONMENT: test
+          STIP_DATABASE_URL: postgresql+asyncpg://stip:stip@localhost:15432/stip
+          STIP_REDIS_URL: redis://localhost:16379/0
+          STIP_KAFKA_BOOTSTRAP_SERVERS: localhost:19092
+        run: |
+          uv run pytest tests/integration -q -m integration
+
+      - name: Pytest e2e + chaos + tenant isolation + publish/ack
+        env:
+          STIP_E2E_BASE_URL: http://127.0.0.1:8000
+          STIP_E2E_PROVIDER_URL: http://127.0.0.1:8090
+        run: |
+          uv run pytest tests/e2e tests/chaos -m "e2e or chaos" -q
+
+      - name: Financial invariant SQL (post-suite)
+        run: |
+          set -e
+          docker compose exec -T postgres psql -U stip -d stip -v ON_ERROR_STOP=1 -t -A <<'SQL' | tee /tmp/invariants.txt
+          SELECT 'unbalanced=' || COUNT(*)::text FROM (
+            SELECT journal_id FROM journal_postings
+            GROUP BY journal_id
+            HAVING SUM(CASE WHEN direction='debit' THEN amount_minor ELSE -amount_minor END) <> 0
+          ) bad;
+          SELECT 'dup_consumer=' || COUNT(*)::text FROM (
+            SELECT consumer_name, event_id FROM consumer_processed_events
+            GROUP BY consumer_name, event_id HAVING COUNT(*) > 1
+          ) d;
+          SELECT 'unpublished=' || COUNT(*)::text FROM outbox_messages WHERE published_at IS NULL;
+          SELECT 'neg_balances=' || COUNT(*)::text FROM wallets
+            WHERE available_balance_minor < 0 OR pending_balance_minor < 0;
+          SELECT 'dup_journals=' || COUNT(*)::text FROM (
+            SELECT transaction_id FROM journals GROUP BY transaction_id HAVING COUNT(*) > 1
+          ) j;
+          SELECT 'dup_callbacks=' || COUNT(*)::text FROM (
+            SELECT provider, event_id FROM provider_callbacks
+            GROUP BY provider, event_id HAVING COUNT(*) > 1
+          ) c;
+          SQL
+          # Fail if any count is non-zero (Python — portable across grep variants)
+          python - <<'PY'
+          from pathlib import Path
+          text = Path("/tmp/invariants.txt").read_text()
+          bad = []
+          for line in text.splitlines():
+              line = line.strip()
+              if not line or "=" not in line:
+                  continue
+              name, value = line.rsplit("=", 1)
+              if value != "0":
+                  bad.append(line)
+          if bad:
+              raise SystemExit("invariant failures: " + ", ".join(bad))
+          print("financial invariants ok")
+          PY
+
+      - name: Second clean Compose cycle
+        run: |
+          set -e
+          docker compose down -v --remove-orphans
+          docker compose up -d --build
+          for i in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:8000/health/live >/dev/null \
+              && curl -sf http://127.0.0.1:8000/health/ready >/dev/null \
+              && curl -sf http://127.0.0.1:8090/health/live >/dev/null; then
+              ready="$(curl -sf http://127.0.0.1:8000/health/ready)"
+              echo "$ready" | python -c 'import json,sys; b=json.load(sys.stdin); assert b["status"]=="ok"; assert all(b["checks"][n]["status"]=="up" for n in ("database","redis","kafka"))'
+              echo "second startup ready"
+              docker compose ps
+              exit 0
+            fi
+            sleep 5
+          done
+          docker compose logs --no-color | tail -n 400
+          exit 1
+
+      - name: Capture logs on failure
+        if: failure()
+        run: |
+          docker compose ps || true
+          docker compose logs --no-color | tail -n 800 || true
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v --remove-orphans

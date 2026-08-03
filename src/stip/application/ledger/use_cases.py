@@ -12,6 +12,7 @@ from stip.application.ledger.idempotency import (
     canonicalize_idempotency_key,
     posting_fingerprint,
 )
+from stip.application.ledger.journal_builder import JournalBuilder
 from stip.application.ledger.ports import (
     AuditRepository,
     IdempotencyRecord,
@@ -86,6 +87,7 @@ class _PostingUseCaseBase:
         audits: AuditRepository,
         outbox: OutboxRepository,
         poster: LedgerPoster | None = None,
+        journals: JournalBuilder | None = None,
     ) -> None:
         self._wallets = wallets
         self._ledger = ledger
@@ -93,6 +95,7 @@ class _PostingUseCaseBase:
         self._audits = audits
         self._outbox = outbox
         self._poster = poster or LedgerPoster()
+        self._journals = journals
 
     async def _begin(
         self,
@@ -181,6 +184,12 @@ class _PostingUseCaseBase:
                 },
             )
         )
+        if self._journals is not None:
+            await self._journals.record_for_entry(
+                wallet=after,
+                entry=stored_entry,
+                original=original,
+            )
         await self._outbox.add_many(events_for_ledger_entry(stored_entry))
         return result
 

@@ -77,6 +77,65 @@ def test_domain_event_round_trip_without_causation() -> None:
 
 
 @pytest.mark.asyncio
+async def test_outbox_crash_after_ack_before_mark(tmp_path) -> None:
+    outbox = InMemoryOutboxRepository()
+    publisher = InMemoryEventPublisher()
+    event = events_for_ledger_entry(_entry(EntryType.CREDIT))[0]
+    await outbox.add(event)
+    sentinel = tmp_path / "crash-after-ack"
+    sentinel.write_text("armed")
+
+    with pytest.raises(SystemExit) as crashed:
+        # os._exit cannot be caught; use hook instead for unit coverage of path order.
+        async def boom(evt):  # type: ignore[no-untyped-def]
+            raise SystemExit(99)
+
+        await PublishOutboxBatch(
+            outbox,
+            publisher,
+            publish_retry=RetryPolicy(max_attempts=1, base_delay_seconds=0, jitter=False),
+            after_ack_hook=boom,
+        ).execute()
+
+    assert crashed.value.code == 99
+    assert len(publisher.published) == 1
+    assert outbox.messages[0].published_at is None
+
+
+@pytest.mark.asyncio
+async def test_durable_idempotent_handler_suppresses_duplicates() -> None:
+    from stip.application.messaging.idempotent_handler import DurableIdempotentHandler
+
+    calls = {"n": 0}
+    claimed: set[str] = set()
+
+    class Inner:
+        name = "notification-service"
+
+        async def handle(self, event):  # type: ignore[no-untyped-def]
+            calls["n"] += 1
+
+    async def claim(**kwargs):  # type: ignore[no-untyped-def]
+        key = f"{kwargs['consumer_name']}:{kwargs['event_id']}"
+        if key in claimed:
+            return False
+        claimed.add(key)
+        return True
+
+    hits: list[str] = []
+    handler = DurableIdempotentHandler(
+        Inner(),
+        claim=claim,
+        on_duplicate=lambda name, eid: hits.append(f"{name}:{eid}"),
+    )
+    event = events_for_ledger_entry(_entry(EntryType.CREDIT))[1]
+    await handler.handle(event)
+    await handler.handle(event)
+    assert calls["n"] == 1
+    assert len(hits) == 1
+
+
+@pytest.mark.asyncio
 async def test_outbox_publisher_marks_published() -> None:
     outbox = InMemoryOutboxRepository()
     publisher = InMemoryEventPublisher()

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from pathlib import Path
 
 from stip.application.common.retry import RetryPolicy, with_retries
 from stip.application.messaging.constants import OUTBOX_PUBLISHER_GROUP
@@ -20,7 +22,13 @@ class TemporaryPublishError(TemporaryError):
 
 
 class PublishOutboxBatch:
-    """Relay unpublished outbox rows to the event broker (at-least-once)."""
+    """Relay unpublished outbox rows to the event broker (at-least-once).
+
+    Optional fault injection (disabled by default): when
+    ``crash_after_ack_path`` points to an existing file, the publisher exits
+    immediately after broker acknowledgment and *before* marking the outbox row
+    published. The sentinel file is removed so the fault fires at most once.
+    """
 
     def __init__(
         self,
@@ -30,6 +38,8 @@ class PublishOutboxBatch:
         publish_retry: RetryPolicy | None = None,
         batch_size: int = 100,
         max_publish_attempts: int = 10,
+        crash_after_ack_path: str | None = None,
+        after_ack_hook: Callable[[DomainEvent], Awaitable[None]] | None = None,
     ) -> None:
         self._outbox = outbox
         self._publisher = publisher
@@ -41,6 +51,8 @@ class PublishOutboxBatch:
         )
         self._batch_size = batch_size
         self._max_publish_attempts = max_publish_attempts
+        self._crash_after_ack_path = crash_after_ack_path
+        self._after_ack_hook = after_ack_hook
 
     async def execute(self) -> int:
         messages = await self._outbox.list_unpublished(limit=self._batch_size)
@@ -80,9 +92,42 @@ class PublishOutboxBatch:
                 )
                 continue
 
+            # Injection point: after real broker ack, before DB mark published.
+            if self._after_ack_hook is not None:
+                await self._after_ack_hook(message.event)
+            self._maybe_crash_after_ack(message)
+
             await self._outbox.mark_published(message.id, published_at=datetime.now(UTC))
             published += 1
+            logger.info(
+                "outbox_message_published message_id=%s event_id=%s aggregate_id=%s",
+                message.id,
+                message.event.event_id,
+                message.event.aggregate_id,
+            )
         return published
+
+    def _maybe_crash_after_ack(self, message: object) -> None:
+        path_raw = self._crash_after_ack_path
+        if not path_raw:
+            return
+        path = Path(path_raw)
+        if not path.exists():
+            return
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            logger.exception("outbox_fault_injection_unlink_failed path=%s", path)
+        event = getattr(message, "event", None)
+        logger.critical(
+            "outbox_fault_injection_crash_after_ack message_id=%s event_id=%s "
+            "aggregate_id=%s reason=ack_before_mark_published",
+            getattr(message, "id", None),
+            getattr(event, "event_id", None),
+            getattr(event, "aggregate_id", None),
+        )
+        # Hard exit so the DB transaction cannot commit the PUBLISHED mark.
+        os._exit(99)
 
 
 def _make_publish(

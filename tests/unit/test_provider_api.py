@@ -22,10 +22,12 @@ def _settings() -> Settings:
     return Settings(
         _env_file=None,
         environment="test",
+        auth_enabled=False,
         debug=False,
         log_level="WARNING",
         database_url="postgresql+asyncpg://stip:stip@localhost:5432/stip",
         redis_url="redis://localhost:6379/0",
+        rate_limit_enabled=False,
     )
 
 

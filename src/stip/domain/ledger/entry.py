@@ -24,13 +24,9 @@ class EntryStatus(StrEnum):
 
 
 def ensure_positive_amount(amount_minor: int) -> int:
-    if not isinstance(amount_minor, int) or isinstance(amount_minor, bool):
-        msg = "amount_minor must be an integer"
-        raise ValidationError(msg)
-    if amount_minor <= 0:
-        msg = "amount_minor must be greater than 0"
-        raise ValidationError(msg)
-    return amount_minor
+    from stip.domain.money import ensure_bounded_positive_amount
+
+    return ensure_bounded_positive_amount(amount_minor)
 
 
 @dataclass(frozen=True, slots=True)

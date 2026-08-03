@@ -167,7 +167,8 @@ async def get_provider_payment(
     summary="Receive provider callback",
     description=(
         "Idempotent Receiver for provider webhooks. Duplicate ``event_id`` values return "
-        "``duplicate=true`` without reprocessing."
+        "``duplicate=true`` without reprocessing. Tenant ownership is derived from the "
+        "persisted payment intent / wallet association — callback payloads cannot spoof tenancy."
     ),
 )
 async def receive_provider_callback(
