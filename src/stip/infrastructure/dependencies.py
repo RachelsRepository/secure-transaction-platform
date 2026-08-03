@@ -6,6 +6,9 @@ from typing import Annotated
 from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from stip.application.ledger.holds import CaptureHold, PlaceHold, ReleaseHold
+from stip.application.ledger.journal_builder import JournalBuilder
+from stip.application.ledger.transfer import TransferFunds
 from stip.application.ledger.use_cases import (
     CreditWallet,
     DebitWallet,
@@ -14,6 +17,7 @@ from stip.application.ledger.use_cases import (
     RefundTransaction,
     ReverseTransaction,
 )
+from stip.application.payments.use_cases import SubmitPaymentIntent
 from stip.application.providers.use_cases import ProcessProviderCallback, ProviderResolver
 from stip.application.wallets.use_cases import (
     CreateWallet,
@@ -23,9 +27,14 @@ from stip.application.wallets.use_cases import (
     UpdateWallet,
 )
 from stip.infrastructure.persistence.audit_repository import SqlAlchemyAuditRepository
+from stip.infrastructure.persistence.hold_repository import (
+    SqlAlchemyHoldRepository,
+    SqlAlchemyPaymentIntentRepository,
+)
 from stip.infrastructure.persistence.idempotency_repository import (
     SqlAlchemyIdempotencyRepository,
 )
+from stip.infrastructure.persistence.journal_repository import SqlAlchemyJournalRepository
 from stip.infrastructure.persistence.ledger_repository import SqlAlchemyLedgerRepository
 from stip.infrastructure.persistence.outbox_repository import SqlAlchemyOutboxRepository
 from stip.infrastructure.persistence.provider_callback_repository import (
@@ -77,6 +86,7 @@ def _ledger_deps(
     SqlAlchemyIdempotencyRepository,
     SqlAlchemyAuditRepository,
     SqlAlchemyOutboxRepository,
+    JournalBuilder,
 ]:
     return (
         SqlAlchemyWalletRepository(session),
@@ -84,48 +94,114 @@ def _ledger_deps(
         SqlAlchemyIdempotencyRepository(session),
         SqlAlchemyAuditRepository(session),
         SqlAlchemyOutboxRepository(session),
+        JournalBuilder(SqlAlchemyJournalRepository(session)),
     )
 
 
 def get_credit_wallet(session: AsyncSession) -> CreditWallet:
-    wallets, ledger, idempotency, audits, outbox = _ledger_deps(session)
+    wallets, ledger, idempotency, audits, outbox, journals = _ledger_deps(session)
     return CreditWallet(
         wallets=wallets,
         ledger=ledger,
         idempotency=idempotency,
         audits=audits,
         outbox=outbox,
+        journals=journals,
     )
 
 
 def get_debit_wallet(session: AsyncSession) -> DebitWallet:
-    wallets, ledger, idempotency, audits, outbox = _ledger_deps(session)
+    wallets, ledger, idempotency, audits, outbox, journals = _ledger_deps(session)
     return DebitWallet(
         wallets=wallets,
         ledger=ledger,
         idempotency=idempotency,
         audits=audits,
         outbox=outbox,
+        journals=journals,
     )
 
 
 def get_refund_transaction(session: AsyncSession) -> RefundTransaction:
-    wallets, ledger, idempotency, audits, outbox = _ledger_deps(session)
+    wallets, ledger, idempotency, audits, outbox, journals = _ledger_deps(session)
     return RefundTransaction(
         wallets=wallets,
         ledger=ledger,
         idempotency=idempotency,
         audits=audits,
         outbox=outbox,
+        journals=journals,
     )
 
 
 def get_reverse_transaction(session: AsyncSession) -> ReverseTransaction:
-    wallets, ledger, idempotency, audits, outbox = _ledger_deps(session)
+    wallets, ledger, idempotency, audits, outbox, journals = _ledger_deps(session)
     return ReverseTransaction(
         wallets=wallets,
         ledger=ledger,
         idempotency=idempotency,
+        audits=audits,
+        outbox=outbox,
+        journals=journals,
+    )
+
+
+def get_transfer_funds(session: AsyncSession) -> TransferFunds:
+    wallets, ledger, idempotency, audits, outbox, journals = _ledger_deps(session)
+    return TransferFunds(
+        wallets=wallets,
+        ledger=ledger,
+        idempotency=idempotency,
+        audits=audits,
+        outbox=outbox,
+        journals=journals,
+    )
+
+
+def get_place_hold(session: AsyncSession) -> PlaceHold:
+    wallets, _ledger, idempotency, audits, outbox, journals = _ledger_deps(session)
+    return PlaceHold(
+        wallets=wallets,
+        holds=SqlAlchemyHoldRepository(session),
+        idempotency=idempotency,
+        audits=audits,
+        outbox=outbox,
+        journals=journals,
+    )
+
+
+def get_capture_hold(session: AsyncSession) -> CaptureHold:
+    wallets, _ledger, idempotency, audits, outbox, journals = _ledger_deps(session)
+    return CaptureHold(
+        wallets=wallets,
+        holds=SqlAlchemyHoldRepository(session),
+        idempotency=idempotency,
+        audits=audits,
+        outbox=outbox,
+        journals=journals,
+    )
+
+
+def get_release_hold(session: AsyncSession) -> ReleaseHold:
+    wallets, _ledger, idempotency, audits, outbox, journals = _ledger_deps(session)
+    return ReleaseHold(
+        wallets=wallets,
+        holds=SqlAlchemyHoldRepository(session),
+        idempotency=idempotency,
+        audits=audits,
+        outbox=outbox,
+        journals=journals,
+    )
+
+
+def get_submit_payment_intent(request: Request, session: AsyncSession) -> SubmitPaymentIntent:
+    wallets, _ledger, _idempotency, audits, outbox, _journals = _ledger_deps(session)
+    resolver: ProviderResolver = request.app.state.provider_resolver
+    return SubmitPaymentIntent(
+        wallets=wallets,
+        intents=SqlAlchemyPaymentIntentRepository(session),
+        holds=get_place_hold(session),
+        resolver=resolver,
         audits=audits,
         outbox=outbox,
     )
@@ -144,7 +220,24 @@ def get_process_provider_callback(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> ProcessProviderCallback:
     resolver: ProviderResolver = request.app.state.provider_resolver
+    wallets, ledger, idempotency, audits, outbox, journals = _ledger_deps(session)
+    hold_repo = SqlAlchemyHoldRepository(session)
     return ProcessProviderCallback(
         resolver,
         SqlAlchemyProviderCallbackRepository(session),
+        intents=SqlAlchemyPaymentIntentRepository(session),
+        wallets=wallets,
+        hold_repo=hold_repo,
+        capture=CaptureHold(
+            wallets=wallets,
+            holds=hold_repo,
+            idempotency=idempotency,
+            audits=audits,
+            outbox=outbox,
+            journals=journals,
+        ),
+        ledger=ledger,
+        journals=journals,
+        audits=audits,
+        outbox=outbox,
     )

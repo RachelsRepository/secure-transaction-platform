@@ -19,6 +19,12 @@ dependencies = [
     "python-multipart>=0.0.20",
     "httpx>=0.28.0",
     "aiokafka>=0.12.0",
+    "pyjwt[crypto]>=2.9.0",
+    "prometheus-client>=0.22.0",
+    "opentelemetry-api>=1.30.0",
+    "opentelemetry-sdk>=1.30.0",
+    "opentelemetry-instrumentation-fastapi>=0.51b0",
+    "opentelemetry-exporter-otlp-proto-http>=1.30.0",
 ]
 
 [dependency-groups]
@@ -30,6 +36,8 @@ dev = [
     "ruff>=0.12.0",
     "mypy>=1.17.0",
     "types-redis>=4.6.0",
+    "testcontainers[postgres]>=4.9.0",
+    "hypothesis>=6.112.0",
 ]
 
 [build-system]
@@ -95,6 +103,7 @@ addopts = [
 markers = [
     "integration: tests that require external services (Postgres, Redis)",
     "e2e: end-to-end tests against a running stack",
+    "chaos: automated chaos and recovery scenarios against Compose",
 ]
 
 [tool.coverage.run]
@@ -103,6 +112,11 @@ branch = true
 omit = [
     "src/stip/__main__.py",
     "src/stip/workers/*",
+    "src/stip/fictional_provider/*",
+    "src/stip/infrastructure/telemetry.py",
+    "src/stip/infrastructure/dependencies.py",
+    # ORM wiring exercised by integration tests; unit gate targets domain/application/HTTP.
+    "src/stip/infrastructure/persistence/*",
 ]
 
 [tool.coverage.report]

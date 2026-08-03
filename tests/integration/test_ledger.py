@@ -19,13 +19,15 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-def settings() -> Settings:
+def settings(postgres_url: str) -> Settings:
     return Settings(
         _env_file=None,
         environment="test",
+        auth_enabled=False,
+        rate_limit_enabled=False,
         debug=False,
         log_level="WARNING",
-        database_url="postgresql+asyncpg://stip:stip@localhost:5432/stip",
+        database_url=postgres_url,
         redis_url="redis://localhost:6379/0",
     )
 

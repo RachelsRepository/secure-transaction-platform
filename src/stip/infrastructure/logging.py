@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import sys
+from collections.abc import MutableMapping
 from typing import Any
 
 import structlog
@@ -25,6 +26,7 @@ def configure_logging(*, log_level: str, json_logs: bool) -> None:
         structlog.processors.TimeStamper(fmt="iso", utc=True),
         structlog.processors.StackInfoRenderer(),
         structlog.processors.UnicodeDecoder(),
+        redact_sensitive_fields,
     ]
 
     if json_logs:
@@ -60,6 +62,47 @@ def configure_logging(*, log_level: str, json_logs: bool) -> None:
 
     # Quiet noisy third-party loggers in production-like modes.
     logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
+
+
+_SENSITIVE_KEYS = frozenset(
+    {
+        "authorization",
+        "password",
+        "secret",
+        "token",
+        "access_token",
+        "refresh_token",
+        "jwt",
+        "api_key",
+        "client_secret",
+        "webhook_secret",
+        "signature",
+        "x-nexus-signature",
+        "database_url",
+        "redis_url",
+    }
+)
+
+
+def redact_sensitive_fields(
+    logger: Any,
+    method_name: str,
+    event_dict: MutableMapping[str, Any],
+) -> MutableMapping[str, Any]:
+    """Redact secrets and credentials from structured log events."""
+    _ = logger, method_name
+    for key in list(event_dict):
+        lowered = key.lower()
+        sensitive_name = lowered in _SENSITIVE_KEYS or any(
+            fragment in lowered for fragment in ("secret", "password", "token", "authorization")
+        )
+        value = event_dict[key]
+        sensitive_value = isinstance(value, str) and (
+            "postgresql+" in value or value.startswith("Bearer ")
+        )
+        if sensitive_name or sensitive_value:
+            event_dict[key] = "[REDACTED]"
+    return event_dict
 
 
 def get_logger(name: str | None = None) -> Any:

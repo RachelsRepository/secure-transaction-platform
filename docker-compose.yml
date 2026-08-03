@@ -7,8 +7,9 @@ services:
       POSTGRES_USER: stip
       POSTGRES_PASSWORD: stip
       POSTGRES_DB: stip
+    # Internal only — host mapping avoids clashes; use 15432 from the host.
     ports:
-      - "5432:5432"
+      - "15432:5432"
     volumes:
       - stip_postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -22,8 +23,9 @@ services:
     image: redis:7-alpine
     container_name: stip-redis
     restart: unless-stopped
+    # Host 16379 avoids clashes with other local Redis; Compose network still uses redis:6379.
     ports:
-      - "6379:6379"
+      - "16379:6379"
     volumes:
       - stip_redis_data:/data
     healthcheck:
@@ -31,6 +33,35 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  fictional-provider:
+    build:
+      context: .
+      dockerfile: deploy/docker/Dockerfile
+    container_name: stip-fictional-provider
+    restart: unless-stopped
+    environment:
+      STIP_NEXUSPAY_API_KEY: nexuspay-test-key
+      STIP_NEXUSPAY_WEBHOOK_SECRET: nexuspay-webhook-secret
+      STIP_PROVIDER_CALLBACK_URL: http://api:8000/v1/providers/nexuspay/callbacks
+      STIP_PROVIDER_CALLBACK_DELAY_SECONDS: "0.4"
+      STIP_PROVIDER_HOST: 0.0.0.0
+      STIP_PROVIDER_PORT: "8090"
+    command: ["python", "-m", "stip.fictional_provider"]
+    ports:
+      - "8090:8090"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health/live')",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
 
   redpanda:
     image: docker.redpanda.com/redpandadata/redpanda:v24.2.4
@@ -53,6 +84,22 @@ services:
       retries: 10
       start_period: 20s
 
+  migrate:
+    build:
+      context: .
+      dockerfile: deploy/docker/Dockerfile
+    container_name: stip-migrate
+    env_file:
+      - .env.example
+    environment:
+      STIP_ENVIRONMENT: local
+      STIP_DATABASE_URL: postgresql+asyncpg://stip:stip@postgres:5432/stip
+    command: ["python", "-m", "stip.workers.migrate"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
   api:
     build:
       context: .
@@ -69,14 +116,27 @@ services:
       STIP_KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
       STIP_HOST: 0.0.0.0
       STIP_PORT: 8000
+      STIP_RATE_LIMIT_MUTATION_PER_MINUTE: "500"
+      STIP_RATE_LIMIT_REQUESTS_PER_MINUTE: "2000"
+      # Auth token issuance shares one IP bucket in Compose e2e/chaos; keep above suite demand.
+      STIP_RATE_LIMIT_AUTH_PER_MINUTE: "500"
+      STIP_RATE_LIMIT_CALLBACK_PER_MINUTE: "500"
+      STIP_RATE_LIMIT_FAIL_CLOSED: "true"
+      STIP_NEXUSPAY_BASE_URL: http://fictional-provider:8090
+      STIP_NEXUSPAY_API_KEY: nexuspay-test-key
+      STIP_NEXUSPAY_WEBHOOK_SECRET: nexuspay-webhook-secret
     ports:
       - "8000:8000"
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
       redpanda:
+        condition: service_healthy
+      fictional-provider:
         condition: service_healthy
     healthcheck:
       test:
@@ -84,7 +144,7 @@ services:
           "CMD",
           "python",
           "-c",
-          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live')",
         ]
       interval: 10s
       timeout: 5s
@@ -102,14 +162,31 @@ services:
     environment:
       STIP_ENVIRONMENT: local
       STIP_DATABASE_URL: postgresql+asyncpg://stip:stip@postgres:5432/stip
+      STIP_REDIS_URL: redis://redis:6379/0
       STIP_KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
       STIP_OUTBOX_POLL_INTERVAL_SECONDS: "1"
+      # One-shot crash sentinel path (file must exist to arm). Disabled by default.
+      STIP_OUTBOX_CRASH_AFTER_ACK_PATH: /tmp/stip-outbox-crash-after-ack
     command: ["python", "-m", "stip.workers.outbox_publisher"]
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redpanda:
         condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import pathlib; pathlib.Path('/tmp/stip-outbox-healthy').exists() or exit(1)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
 
   event-consumers:
     build:
@@ -121,11 +198,59 @@ services:
       - .env.example
     environment:
       STIP_ENVIRONMENT: local
+      STIP_DATABASE_URL: postgresql+asyncpg://stip:stip@postgres:5432/stip
       STIP_KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
     command: ["python", "-m", "stip.workers.event_consumers"]
     depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
       redpanda:
         condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import pathlib; pathlib.Path('/tmp/stip-consumers-healthy').exists() or exit(1)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 25s
+
+  reconciliation:
+    build:
+      context: .
+      dockerfile: deploy/docker/Dockerfile
+    container_name: stip-reconciliation
+    restart: unless-stopped
+    env_file:
+      - .env.example
+    environment:
+      STIP_ENVIRONMENT: local
+      STIP_DATABASE_URL: postgresql+asyncpg://stip:stip@postgres:5432/stip
+      STIP_KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
+    command: ["python", "-m", "stip.workers.reconciliation"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import pathlib; pathlib.Path('/tmp/stip-reconciliation-healthy').exists() or exit(1)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
 
 volumes:
   stip_postgres_data:

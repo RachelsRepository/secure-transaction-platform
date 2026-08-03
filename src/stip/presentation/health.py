@@ -1,12 +1,16 @@
 """Health and readiness HTTP endpoints."""
 
+from __future__ import annotations
+
+import time
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from stip.infrastructure.database import check_database_connection
+from stip.infrastructure.health_checks import check_all_dependencies
+from stip.presentation.metrics import DEPENDENCY_LATENCY, DEPENDENCY_STATUS
 
 router = APIRouter(tags=["Health"])
 
@@ -42,6 +46,12 @@ def get_engine(request: Request) -> Any:
     summary="Liveness probe",
     description="Returns 200 when the API process is running. Does not check dependencies.",
 )
+@router.get(
+    "/health/live",
+    response_model=LivenessResponse,
+    summary="Liveness probe (alias)",
+    include_in_schema=False,
+)
 async def liveness() -> LivenessResponse:
     return LivenessResponse(status="ok")
 
@@ -51,7 +61,8 @@ async def liveness() -> LivenessResponse:
     response_model=ReadinessResponse,
     summary="Readiness probe",
     description=(
-        "Returns 200 when PostgreSQL is reachable. Returns 503 when a required dependency is down."
+        "Returns 200 when PostgreSQL, Redis, and Kafka/Redpanda are reachable. "
+        "Returns 503 when a required dependency is down."
     ),
     responses={
         503: {
@@ -60,15 +71,35 @@ async def liveness() -> LivenessResponse:
         },
     },
 )
+@router.get(
+    "/health/ready",
+    response_model=ReadinessResponse,
+    summary="Readiness probe (alias)",
+    include_in_schema=False,
+)
 async def readiness(
+    request: Request,
     engine: Annotated[Any, Depends(get_engine)],
 ) -> JSONResponse:
-    database = await check_database_connection(engine)
-    checks = {"database": ComponentStatus.model_validate(database)}
+    settings = request.app.state.settings
+    redis = getattr(request.app.state, "redis", None)
+    started = time.perf_counter()
+    raw = await check_all_dependencies(
+        engine=engine,
+        redis=redis,
+        kafka_bootstrap_servers=settings.kafka_bootstrap_servers,
+    )
+    elapsed = time.perf_counter() - started
+    checks: dict[str, ComponentStatus] = {}
+    for name, payload in raw.items():
+        DEPENDENCY_STATUS.labels(dependency=name, status=payload.get("status", "down")).inc()
+        DEPENDENCY_LATENCY.labels(dependency=name).observe(elapsed)
+        checks[name] = ComponentStatus.model_validate(payload)
+
     all_up = all(component.status == "up" for component in checks.values())
-    payload = ReadinessResponse(
+    body = ReadinessResponse(
         status="ok" if all_up else "degraded",
         checks=checks,
     )
     http_status = status.HTTP_200_OK if all_up else status.HTTP_503_SERVICE_UNAVAILABLE
-    return JSONResponse(status_code=http_status, content=payload.model_dump())
+    return JSONResponse(status_code=http_status, content=body.model_dump())

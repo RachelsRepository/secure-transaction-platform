@@ -16,6 +16,10 @@ class AuditAction(StrEnum):
     LEDGER_DEBIT = "ledger.debit"
     LEDGER_REFUND = "ledger.refund"
     LEDGER_REVERSAL = "ledger.reversal"
+    LEDGER_TRANSFER = "ledger.transfer"
+    LEDGER_HOLD = "ledger.hold"
+    LEDGER_CAPTURE = "ledger.capture"
+    LEDGER_RELEASE = "ledger.release"
 
 
 class AuditResourceType(StrEnum):

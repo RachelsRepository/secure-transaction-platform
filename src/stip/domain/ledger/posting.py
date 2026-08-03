@@ -185,6 +185,57 @@ class LedgerPoster:
             original_entry=original.mark_reversed(),
         )
 
+    def place_hold(self, wallet: Wallet, *, amount_minor: int) -> Wallet:
+        """Move funds from available to pending (authorization hold)."""
+        self._assert_wallet_active(wallet)
+        if amount_minor <= 0:
+            msg = "hold amount_minor must be greater than 0"
+            raise ValidationError(msg)
+        if wallet.available_balance_minor < amount_minor:
+            msg = (
+                f"insufficient funds: available={wallet.available_balance_minor} "
+                f"requested={amount_minor}"
+            )
+            raise InsufficientFundsError(msg)
+        return wallet.with_balances(
+            available_balance_minor=wallet.available_balance_minor - amount_minor,
+            pending_balance_minor=wallet.pending_balance_minor + amount_minor,
+        )
+
+    def capture_hold(self, wallet: Wallet, *, amount_minor: int) -> Wallet:
+        """Release held funds out of the wallet (settlement capture)."""
+        self._assert_wallet_active(wallet)
+        if amount_minor <= 0:
+            msg = "capture amount_minor must be greater than 0"
+            raise ValidationError(msg)
+        if wallet.pending_balance_minor < amount_minor:
+            msg = (
+                f"insufficient held funds: pending={wallet.pending_balance_minor} "
+                f"requested={amount_minor}"
+            )
+            raise InsufficientFundsError(msg)
+        return wallet.with_balances(
+            available_balance_minor=wallet.available_balance_minor,
+            pending_balance_minor=wallet.pending_balance_minor - amount_minor,
+        )
+
+    def release_hold(self, wallet: Wallet, *, amount_minor: int) -> Wallet:
+        """Return held funds to available balance."""
+        self._assert_wallet_active(wallet)
+        if amount_minor <= 0:
+            msg = "release amount_minor must be greater than 0"
+            raise ValidationError(msg)
+        if wallet.pending_balance_minor < amount_minor:
+            msg = (
+                f"insufficient held funds: pending={wallet.pending_balance_minor} "
+                f"requested={amount_minor}"
+            )
+            raise InsufficientFundsError(msg)
+        return wallet.with_balances(
+            available_balance_minor=wallet.available_balance_minor + amount_minor,
+            pending_balance_minor=wallet.pending_balance_minor - amount_minor,
+        )
+
     @staticmethod
     def _assert_wallet_active(wallet: Wallet) -> None:
         if wallet.status != WalletStatus.ACTIVE:

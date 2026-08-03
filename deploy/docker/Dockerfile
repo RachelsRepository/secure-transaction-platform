@@ -6,7 +6,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
-    PATH="/app/.venv/bin:$PATH"
+    PATH="/app/.venv/bin:$PATH" \
+    PYTHONPATH="/app/src"
 
 WORKDIR /app
 
@@ -30,6 +31,8 @@ RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin stip
 COPY --from=builder /app/.venv /app/.venv
 COPY --from=builder /app/src /app/src
 COPY --from=builder /app/pyproject.toml /app/README.md /app/LICENSE /app/
+COPY alembic.ini /app/alembic.ini
+COPY alembic /app/alembic
 
 USER stip
 
